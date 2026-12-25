@@ -32,6 +32,18 @@ export function pickDelay(seed: number): number {
   return MIN_DELAY_MS + Math.floor(mulberry32(seed)() * (span + 1));
 }
 
+/** A phone that turns green more than this too late (it was locked) sits the round out. */
+export const LATE_MS = 1000;
+
+/**
+ * Reaction time in whole ms. Both times are on this phone's own page clock:
+ * `pressedAt` is when the finger came down, `greenAt` when the green frame
+ * reached the screen.
+ */
+export function reactionMs(pressedAt: number, greenAt: number): number {
+  return Math.round(Math.max(0, pressedAt - greenAt));
+}
+
 /** A tap value is a real reaction time iff it's a non-negative number. */
 export function isTapped(t: number): boolean {
   return t >= 0;

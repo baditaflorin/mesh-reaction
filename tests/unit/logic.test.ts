@@ -11,6 +11,7 @@ import {
   isTapped,
   pickDelay,
   rankTimes,
+  reactionMs,
   roundWinner,
   type RxEntry,
 } from "../../src/logic";
@@ -51,6 +52,14 @@ describe("classify / sentinels", () => {
     expect(isTapped(FALSE_START)).toBe(false);
     expect(isFalseStart(FALSE_START)).toBe(true);
     expect(isFalseStart(250)).toBe(false);
+  });
+});
+
+describe("reactionMs", () => {
+  it("counts from the green frame to the press, in whole milliseconds", () => {
+    expect(reactionMs(1250.4, 1000)).toBe(250);
+    expect(reactionMs(1000, 1000)).toBe(0);
+    expect(reactionMs(995, 1000)).toBe(0);
   });
 });
 
