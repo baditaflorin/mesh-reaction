@@ -23,7 +23,8 @@ body,
 }
 
 .rx-wrap {
-  min-height: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
   padding: 5rem 1.25rem 6rem;
   display: flex;
   flex-direction: column;
@@ -200,4 +201,16 @@ body,
   font-size: 0.82rem;
   opacity: 0.7;
   font-variant-numeric: tabular-nums;
+}
+
+/* The page grows with its content, so the line with "source" comes after the
+ * last thing on it and not across the middle of a long list. */
+.mesh-shell-theme,
+.mesh-app-root,
+.mesh-app-content {
+  height: auto;
+}
+.mesh-app-root {
+  min-height: 100vh;
+  min-height: 100dvh;
 }

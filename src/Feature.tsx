@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   type ClockSync,
   type MeshConfig,
@@ -14,11 +15,13 @@ import {
 } from "@baditaflorin/mesh-common";
 import {
   FALSE_START,
+  LATE_MS,
   NOT_TAPPED,
   bestOf,
   formatMs,
   pickDelay,
   rankTimes,
+  reactionMs,
   roundWinner,
   type RxEntry,
 } from "./logic";
@@ -37,7 +40,6 @@ type Round = {
 
 const ROUND_KEY = "rx:round";
 const BEST_KEY = "rx:best";
-const TICK_MS = 50;
 
 const EMPTY_ROUND: Round = { roundId: "", goAt: 0, armedBy: "" };
 
@@ -65,6 +67,39 @@ function useRound(room: YRoom | null) {
   };
 
   return { round, arm };
+}
+
+/**
+ * Looks at the mesh clock in every frame and turns the panel green in the
+ * first frame after `goAt`. `greenAt` is the moment that frame was on this
+ * phone's screen (the start of the next frame), on the page clock that
+ * presses are stamped with too. A phone that never showed red for this round,
+ * or meets the green more than LATE_MS late, has missed it: otherwise somebody
+ * who comes after the end could still win.
+ */
+function useGreen(clock: ClockSync | null, { roundId, goAt }: Round) {
+  const [flip, setFlip] = useState({ roundId: "", missed: false });
+  const greenAt = useRef(0);
+  useEffect(() => {
+    if (!clock || !roundId || goAt <= 0) return;
+    let raf = 0;
+    let waited = false;
+    const look = (frame: number) => {
+      const late = clock.meshNow() - goAt;
+      if (late < 0) {
+        waited = true;
+        raf = requestAnimationFrame(look);
+        return;
+      }
+      greenAt.current = frame;
+      flushSync(() => setFlip({ roundId, missed: !waited || late > LATE_MS }));
+      raf = requestAnimationFrame((next) => (greenAt.current = next));
+    };
+    raf = requestAnimationFrame(look);
+    return () => cancelAnimationFrame(raf);
+  }, [clock, roundId, goAt]);
+  const flipped = roundId !== "" && flip.roundId === roundId;
+  return { isGo: flipped && !flip.missed, missed: flipped && flip.missed, greenAt };
 }
 
 export function Feature({ room, config }: Props) {
@@ -118,21 +153,13 @@ export function Feature({ room, config }: Props) {
   // Per-peer best-ever time, persisted across rounds under a stable key.
   const bests = usePerPeerValue<number>(room, BEST_KEY, NOT_TAPPED);
 
-  // ~50ms re-render so we can detect the red→green flip without a network event.
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (!hasRound) return;
-    const id = setInterval(() => setTick((n) => n + 1), TICK_MS);
-    return () => clearInterval(id);
-  }, [hasRound, round.roundId]);
-
-  const meshNow = clock ? clock.meshNow() : Date.now();
-  const isGo = hasRound && meshNow >= round.goAt;
+  const { isGo, missed, greenAt } = useGreen(clock, round);
+  const [typingName, setTypingName] = useState(false);
 
   const myTime = times.my;
   const iTapped = myTime >= 0;
   const iFalseStarted = myTime === FALSE_START;
-  const locked = iTapped || iFalseStarted; // already resolved this round
+  const locked = iTapped || iFalseStarted || missed; // nothing more to press this round
 
   // Vibrate exactly once when this phone flips to green.
   const flippedRef = useRef<string>("");
@@ -175,14 +202,14 @@ export function Feature({ room, config }: Props) {
     arm(clock.meshNow() + pickDelay(seed));
   };
 
-  const tap = () => {
+  const tap = (pressedAt: number) => {
     if (!hasRound || locked) return;
-    if (clock.meshNow() < round.goAt) {
+    if (!isGo || pressedAt < greenAt.current) {
       // Jumped the gun → false start, locked out of scoring this round.
       times.setMy(FALSE_START);
       return;
     }
-    const reaction = Math.max(0, Math.round(clock.meshNow() - round.goAt));
+    const reaction = reactionMs(pressedAt, greenAt.current);
     times.setMy(reaction);
     // Fold into best-ever.
     const next = bestOf(bests.my, reaction);
@@ -199,6 +226,21 @@ export function Feature({ room, config }: Props) {
   const armerName = round.armedBy ? nameFor(round.armedBy) : null;
   const headerCount = `${present.length} phone${present.length === 1 ? "" : "s"} here`;
 
+  const nameField = (
+    <label className="rx-name">
+      Your name
+      <input
+        type="text"
+        value={name}
+        maxLength={24}
+        placeholder="e.g. Alex"
+        onChange={(e) => setName(e.target.value)}
+        onFocus={() => setTypingName(true)}
+        onBlur={() => setTypingName(false)}
+      />
+    </label>
+  );
+
   // ---- No round yet: idle lobby. ----
   if (!hasRound) {
     return (
@@ -210,18 +252,7 @@ export function Feature({ room, config }: Props) {
           to tap wins. Tap too early and it&apos;s a false start.
         </p>
 
-        {!name.trim() && (
-          <label className="rx-name">
-            Your name
-            <input
-              type="text"
-              value={name}
-              maxLength={24}
-              placeholder="e.g. Alex"
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-        )}
+        {nameField}
 
         <p className="rx-roster">
           <strong>{present.length}</strong> {present.length === 1 ? "phone" : "phones"} here:{" "}
@@ -241,7 +272,6 @@ export function Feature({ room, config }: Props) {
   // ---- Armed but pre-flip: big red WAIT panel (tapping = false start). ----
   // ---- At/after goAt: big green TAP panel. ----
   const panelClass = isGo ? "rx-panel rx-go" : "rx-panel rx-wait";
-  const secsToGo = Math.max(0, Math.ceil((round.goAt - meshNow) / 100) / 10);
 
   return (
     <div className="rx-wrap rx-playing" data-go={isGo ? "1" : "0"}>
@@ -251,14 +281,21 @@ export function Feature({ room, config }: Props) {
       <button
         type="button"
         className={panelClass}
-        onClick={tap}
+        // The finger coming down counts, not the finger going up; a click alone comes from a keyboard.
+        onPointerDown={(e) => tap(e.timeStamp)}
+        onClick={(e) => tap(e.timeStamp)}
         disabled={locked}
-        aria-label={isGo ? "Tap now" : "Wait for green"}
+        aria-label={isGo ? "Tap now" : missed ? "Wait for the next round" : "Wait for green"}
       >
         {iFalseStarted ? (
           <>
             <span className="rx-panel-big">FALSE START</span>
             <span className="rx-panel-sub">you jumped the gun — sit this round out</span>
+          </>
+        ) : missed ? (
+          <>
+            <span className="rx-panel-big">Too late</span>
+            <span className="rx-panel-sub">this green is over — wait for the next round</span>
           </>
         ) : isGo ? (
           <>
@@ -270,7 +307,7 @@ export function Feature({ room, config }: Props) {
         ) : (
           <>
             <span className="rx-panel-big">Wait for green…</span>
-            <span className="rx-panel-sub">don&apos;t tap yet · ~{secsToGo.toFixed(1)}s</span>
+            <span className="rx-panel-sub">don&apos;t tap yet</span>
           </>
         )}
       </button>
@@ -281,7 +318,6 @@ export function Feature({ room, config }: Props) {
             id: e.id,
             name: e.name,
             score: e.t,
-            sub: e.t === FALSE_START ? "false start" : undefined,
             isMe: e.isMe,
           }))}
           highlightId={room.peerId}
@@ -291,6 +327,9 @@ export function Feature({ room, config }: Props) {
         />
         {winnerName && <p className="rx-winner">🏆 {winnerName} — fastest reflex</p>}
       </div>
+
+      {/* Somebody who came during a round has not had the field yet. */}
+      {(!name.trim() || typingName) && nameField}
 
       <div className="rx-foot">
         <span className="rx-foot-meta">
